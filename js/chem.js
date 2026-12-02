@@ -141,6 +141,9 @@
     const nbs = G.adj[root].map(e => e.j);
     const kind = geomKind(G, root);
     const p0 = new V3(0, 0, 1);
+    // a root with more neighbours than one "virtual parent" leaves room for (4 on a tetrahedral atom, 3 planar, 2 linear)
+    // needs one of them on the axis itself, otherwise two neighbours get the same direction and sit on top of each other
+    if (first === undefined) { const cap = kind === 'tet' ? 3 : kind === 'pla' ? 2 : 1; if (nbs.length > cap) first = nbs[0]; }
     let order, dirs;
     if (first !== undefined) {
       order = [first].concat(nbs.filter(j => j !== first));
