@@ -117,7 +117,7 @@
     $('ledger').innerHTML = h;
   }
 
-  let t3d = null, fitNext = true;
+  let t3d = null, fitNext = true, lastCount = -1;
   function sched3D() { clearTimeout(t3d); t3d = setTimeout(build3D, 70); }
   function build3D() {
     if (tab !== 'build') return;
@@ -125,7 +125,8 @@
     window.stereoInfo = [];
     if (!G.atoms.length) { viewer.setModel({ atoms: [], bonds: [] }); viewer.setFrame({ pos: [], bo: [] }); return; }
     let pos;
-    const simple = Chem.isTree(G) && G.bonds.every(b => b.o === 1) && !sg.hasStereo;
+    const crowded = G.atoms.some((a, i) => G.adj[i].length > 4);   // more than 4 neighbours: the tetrahedral builder can't place them
+    const simple = Chem.isTree(G) && G.bonds.every(b => b.o === 1) && !sg.hasStereo && !crowded;
     if (simple) {
       pos = new Array(G.atoms.length).fill(null);
       const seen = new Set(); let cursor = 0;
@@ -144,8 +145,10 @@
         cursor += box.max.x - box.min.x + 3.4;
       }
       Chem.center(pos);
-    } else {
-      pos = sg.hasStereo ? Chem.embedStereo(G, pos2d, sg.stereo) : Chem.embedFF(G, pos2d);
+      if (Chem.minClash(G, pos) < 0.9) pos = null;   // overlapping atoms: fall back to the relaxation below
+    }
+    if (!pos || !simple) {
+      pos = Chem.embedStereo(G, pos2d, sg.hasStereo ? sg.stereo : {});
       Chem.center(pos);
     }
     viewer.setModel({ atoms: G.atoms.map(a => ({ el: a.el })), bonds: G.bonds.map(b => ({ a: b.a, b: b.b })) });
@@ -156,7 +159,8 @@
       if (l) { tags.push({ p: pos[s.c].clone().add(new V3(0, 0.55, 0)), text: '(' + l + ')', s: 0.85 }); window.stereoInfo.push({ el: G.atoms[s.c].el, n: s.c + 1, l }); }
     });
     viewer.setFrame({ pos, bo: G.bonds.map(b => b.o), q, tags }); renderLedger();
-    viewer.fit(pos, 1.0); fitNext = false;
+    if (fitNext || G.atoms.length !== lastCount) viewer.fit(pos, 1.0);   // keep the camera still while you drag atoms around
+    lastCount = G.atoms.length; fitNext = false;
   }
 
   /* ================= Chair & Reaction tabs ================= */

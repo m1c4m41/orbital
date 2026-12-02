@@ -166,13 +166,22 @@
   }
 
   /* ---------- force-field style relaxation (rings, alkenes, ...) ---------- */
+  function rng32(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function graphSeed(G) {   // same molecule graph => same seed, so small edits never reshuffle the 3D shape
+    let h = 2166136261;
+    const mix = x => { h = Math.imul(h ^ x, 16777619) >>> 0; };
+    G.atoms.forEach(a => { for (let k = 0; k < a.el.length; k++) mix(a.el.charCodeAt(k)); });
+    G.bonds.forEach(b => { mix(b.a + 1); mix(b.b + 101); mix(b.o); });
+    return h;
+  }
   function embedFF(G, pos2d, iters, opts) {
     buildAdj(G);
     iters = iters || 1100;
     opts = opts || {};
     const hz = opts.hintZ || [];
     const n = G.atoms.length, P = new Array(n);
-    const rnd = () => (Math.random() - .5);
+    const rng = rng32((opts.seed !== undefined ? opts.seed : graphSeed(G)));
+    const rnd = () => rng() - .5;
     for (let i = 0; i < n; i++) if (pos2d[i]) P[i] = new V3(pos2d[i].x, pos2d[i].y, hz[i] !== undefined ? hz[i] + rnd() * 0.1 : rnd() * 0.7);
     for (let i = 0; i < n; i++) if (!P[i]) {
       const par = G.adj[i].length ? G.adj[i][0].j : -1;
@@ -185,6 +194,7 @@
     G.bonds.forEach(b => { cons.push([b.a, b.b, bondLen(G.atoms[b.a].el, G.atoms[b.b].el, b.o), 1]); skip.add(key(b.a, b.b)); });
     for (let c = 0; c < n; c++) {
       const nb = G.adj[c], kind = geomKind(G, c);
+      if (nb.length >= 5) continue;   // hypervalent / crowded: angle targets are impossible, repulsion spreads the neighbours instead
       const th = (kind === 'lin' ? 180 : kind === 'pla' ? 120 : 109.5) * Math.PI / 180;
       for (let x = 0; x < nb.length; x++) for (let y = x + 1; y < nb.length; y++) {
         const L1 = bondLen(G.atoms[c].el, G.atoms[nb[x].j].el, nb[x].o);
@@ -226,6 +236,10 @@
       for (let i = 0; i < n; i++) if (cnt[i]) P[i].addScaledVector(D[i], relax / Math.max(1, cnt[i] * 0.45));
       if (it < iters * 0.25) P.forEach(p => { p.x += rnd() * 0.01; p.y += rnd() * 0.01; p.z += rnd() * 0.01; });
     }
+    let E = 0;
+    for (const [i, j, L, w] of cons) { const d = P[i].distanceTo(P[j]); E += w * (d - L) * (d - L); }
+    for (const [i, j, r] of rep) { const d = P[i].distanceTo(P[j]); if (d < r) E += 2 * (r - d) * (r - d); }
+    P.energy = E;
     return P;
   }
 
@@ -271,21 +285,33 @@
     const o = pos[c], a = pos[r[0]].clone().sub(o), b = pos[r[1]].clone().sub(o), d = pos[r[2]].clone().sub(o);
     return a.dot(new V3().crossVectors(b, d)) < 0 ? 'R' : 'S';
   }
-  // embed honouring wedge/dash: centres = [{c, n:[3 heavy nbrs]}], want[i] = sign of signed volume from the drawing
+  // best of several deterministic attempts: lowest strain wins; wrong wedge/dash handedness is penalised heavily
   function embedStereo(G, pos2d, opts) {
-    const cs = opts.centers || [];
-    let best = null, bestBad = 1e9;
-    for (let t = 0; t < 10; t++) {
-      const P = embedFF(G, pos2d, 1100, opts);
+    opts = opts || {};
+    const cs = opts.centers || [], base = graphSeed(G);
+    let best = null, bestScore = Infinity;
+    for (let t = 0; t < 6; t++) {
+      const P = embedFF(G, pos2d, 1100, Object.assign({}, opts, { seed: base + t * 7919 }));
       let bad = 0;
       cs.forEach(s => {
         const o = P[s.c], v = P[s.n[0]].clone().sub(o).dot(new V3().crossVectors(P[s.n[1]].clone().sub(o), P[s.n[2]].clone().sub(o)));
         if (Math.sign(v) !== s.want) bad++;
       });
-      if (bad < bestBad) { bestBad = bad; best = P; }
-      if (!bad) break;
+      const score = bad * 1000 + P.energy;
+      if (score < bestScore) { bestScore = score; best = P; }
+      if (!bad && P.energy < 0.05 * G.atoms.length) break;
     }
     return best;
+  }
+  // smallest distance between two atoms that are not bonded to each other
+  function minClash(G, pos) {
+    buildAdj(G); const bonded = new Set(G.bonds.map(b => b.a < b.b ? b.a * 10000 + b.b : b.b * 10000 + b.a));
+    let m = 99;
+    for (let i = 0; i < pos.length; i++) for (let j = i + 1; j < pos.length; j++) {
+      if (!pos[i] || !pos[j] || bonded.has(i * 10000 + j)) continue;
+      m = Math.min(m, pos[i].distanceTo(pos[j]));
+    }
+    return m;
   }
 
   function center(pts) {
@@ -296,5 +322,5 @@
     return pts;
   }
 
-  g.Chem = { EL, BL, bondLen, parseSmiles, buildAdj, geomKind, childDirs, perp, embedTree, embedFF, embedStereo, cipRank, cipLabel, levelsOf, cmpLevels, isTree, center };
+  g.Chem = { EL, BL, bondLen, parseSmiles, buildAdj, geomKind, childDirs, perp, embedTree, embedFF, embedStereo, minClash, cipRank, cipLabel, levelsOf, cmpLevels, isTree, center };
 })(typeof window !== 'undefined' ? window : globalThis);
