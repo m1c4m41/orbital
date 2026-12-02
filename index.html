@@ -146,6 +146,9 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .els button{min-width:34px;padding:5px 8px;border-radius:999px}
 #sketchWrap{flex:1;min-height:240px;position:relative;margin:12px 14px 0;border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:inset 0 0 40px var(--glow-soft)}
 #skCv{position:absolute;inset:0;cursor:crosshair;touch-action:none}
+.sktoast{position:absolute;top:12px;left:50%;transform:translateX(-50%);max-width:calc(100% - 28px);z-index:6;padding:8px 14px;border-radius:14px;font-size:12.5px;line-height:1.4;color:var(--text);background:var(--glass);backdrop-filter:blur(14px) saturate(1.4);border:1px solid #ff4d5e;box-shadow:0 8px 28px -8px rgba(255,77,94,.55);pointer-events:none}
+.sktoast[hidden]{display:none}.sktoast.show{animation:toastin .3s var(--ease)}
+@keyframes toastin{from{opacity:0;transform:translate(-50%,-8px)}}
 .zoomctl{position:absolute;right:10px;bottom:10px;display:flex;flex-direction:column;gap:5px}
 .zoomctl button{width:32px;height:32px;border-radius:50%;border:1px solid var(--line);background:var(--glass);backdrop-filter:blur(10px);color:var(--text);font:700 16px inherit;font-family:inherit;cursor:pointer;transition:.2s var(--ease)}
 .zoomctl button:hover{border-color:var(--accent);box-shadow:0 0 14px var(--glow);transform:scale(1.08)}
@@ -334,10 +337,11 @@ kbd{font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;bo
             <li>Atom selected + type <kbd>C</kbd> <kbd>N</kbd> <kbd>O</kbd> <kbd>H</kbd> <kbd>F</kbd> <kbd>S</kbd> <kbd>I</kbd> <kbd>B</kbd>(Br) <kbd>L</kbd>(Cl) to extend the chain</li>
             <li>Bond selected + <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> sets its order (double-click a bond cycles it)</li>
                         <li>Drag atoms and chains in from the palette; drop on an atom to swap it or attach the chain</li>
+            <li>The sketcher <b>won’t let you draw impossible atoms</b> — a 5-bond carbon, 2-bond hydrogen, F⁺… — it flashes the atom red and says why</li>
             <li><b>Scroll</b> to zoom · <kbd>Space</kbd> or right-drag to pan</li>
           </ul>
         </div></div>
-      <div id="sketchWrap"><canvas id="skCv"></canvas><div class="zoomctl"><button id="zIn" title="Zoom in">+</button><button id="zOut" title="Zoom out">−</button><button id="zFit" title="Fit molecule to view">⌖</button></div><div class="zoomhint">scroll = zoom · space / right-drag = move</div></div>
+      <div id="sketchWrap"><canvas id="skCv"></canvas><div class="sktoast" id="skToast" hidden></div><div class="zoomctl"><button id="zIn" title="Zoom in">+</button><button id="zOut" title="Zoom out">−</button><button id="zFit" title="Fit molecule to view">⌖</button></div><div class="zoomhint">scroll = zoom · space / right-drag = move</div></div>
       <div class="ledger" id="ledger"></div>
     </div>
     <div class="panel" id="p-chair"></div>

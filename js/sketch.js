@@ -11,6 +11,31 @@
     return v + c; // N,O,S,halogens: more bonds when +, fewer when −
   }
 
+  /* ---------- what can exist in real life ---------- */
+  const NAME = { H: 'Hydrogen', C: 'Carbon', N: 'Nitrogen', O: 'Oxygen', F: 'Fluorine', Cl: 'Chlorine', Br: 'Bromine', I: 'Iodine', S: 'Sulfur' };
+  const HINT = {
+    H: 'Hydrogen forms only 1 bond.',
+    C: 'Carbon forms at most 4 bonds (3 as a carbocation or carbanion).',
+    N: 'Nitrogen forms 3 bonds (4 only as N⁺, like ammonium).',
+    O: 'Oxygen forms 2 bonds (3 only as O⁺, like oxonium).',
+    F: 'Fluorine forms only 1 bond.',
+    Cl: 'Chlorine forms 1 bond (2 only as the rare halonium Cl⁺).',
+    Br: 'Bromine forms 1 bond (2 only as a bromonium ion Br⁺).',
+    I: 'Iodine forms 1 bond (2 only as an iodonium ion I⁺).',
+    S: 'Sulfur forms at most 6 bonds (sulfoxides and sulfones are fine).',
+  };
+  // most bonds an atom can have at a given formal charge
+  function maxBonds(el, c) {
+    if (el === 'H' || el === 'F') return c === 0 ? 1 : 0;
+    if (el === 'C') return 4 - Math.abs(c);
+    if (el === 'N') return 3 + c;
+    if (el === 'O') return 2 + c;
+    if (el === 'S') return c < 0 ? 1 : 6;
+    return 1 + c;            // Cl, Br, I
+  }
+  function chargeOk(el, c) { return el === 'F' ? (c >= -1 && c <= 0) : (c >= -1 && c <= 1); }
+  const AUTO_PLUS = { N: 1, O: 1, Cl: 1, Br: 1, I: 1 };   // gain a + automatically when one bond over their neutral valence
+
   class Sketch {
     constructor(canvas, hooks) {
       this.cv = canvas; this.ctx = canvas.getContext('2d');
@@ -50,12 +75,40 @@
     hCount(a) { return Math.max(0, effValence(a) - this.bondSum(a)); }
     hyper(a) { return this.bondSum(a) > effValence(a) + 1e-6 && a.el !== 'S'; }
     label(a) { return a.el + (a.charge ? (a.charge > 0 ? '+' : '−') : ''); }
+    // can atom `a` carry `sum` bonds? (neutral, or by turning into N⁺ / O⁺ / X⁺, which autoCharge then does)
+    fitsSum(a, sum) {
+      const c = a.charge;
+      if (sum <= maxBonds(a.el, c)) return true;
+      return !!AUTO_PLUS[a.el] && c === 0 && sum <= maxBonds(a.el, 1);
+    }
+    okAdd(a, b, add) {
+      for (const x of [a, b]) if (!this.fitsSum(x, this.bondSum(x) + add)) { this.reject(HINT[x.el], [x]); return false; }
+      return true;
+    }
+    canConnect(a, b) { return this.fitsSum(a, this.bondSum(a) + this.order) && this.fitsSum(b, this.bondSum(b) + this.order); }
+    reject(msg, atoms) {
+      this.flash = atoms || null; this.draw();
+      clearTimeout(this._ft); this._ft = setTimeout(() => { this.flash = null; this.draw(); }, 800);
+      this.hooks.onReject && this.hooks.onReject(msg);
+    }
+    rollback() { if (this.undoStack.length) this.restore(this.undoStack.pop()); this.sel = null; this.changed(); }
+    cycleOrder(b) {
+      const no = b.o % 3 + 1;
+      if (no > b.o && !this.okAdd(b.a, b.b, no - b.o)) return false;
+      this.push(); b.o = no; this.sel = { type: 'bond', ref: b }; this.changed('Bond order → ' + no); return true;
+    }
     addBond(a, b, o) {
-      if (a === b) return;
+      if (a === b) return null;
       const ex = this.bondBetween(a, b);
       const stT = this.stereoTool();
-      if (ex) { if (stT) this.setStereo(ex, a, stT); else { ex.o = ex.o % 3 + 1; this.changed('Bond order → ' + ex.o); } return ex; }
-      const nb = { a, b, o: o || this.order, st: stT }; this.bonds.push(nb);
+      if (ex) {
+        if (stT) { this.setStereo(ex, a, stT); return ex; }
+        const no = ex.o % 3 + 1; if (no > ex.o && !this.okAdd(a, b, no - ex.o)) return null;
+        ex.o = no; this.changed('Bond order → ' + ex.o); return ex;
+      }
+      const ord = o || this.order;
+      if (!this.okAdd(a, b, ord)) return null;
+      const nb = { a, b, o: ord, st: stT }; this.bonds.push(nb);
       // "+ follows": a lone-pair donor bonding to a cation neutralises both
       let note = 'Bond added ' + a.el + '–' + b.el;
       const donor = x => (EL[x.el].lp || x.charge < 0) && x.el !== 'H';
@@ -84,14 +137,19 @@
     }
     heterolysis(bond) {
       const { a, b } = bond;
-      bond.o -= 1;
-      if (bond.o <= 0) this.bonds = this.bonds.filter(k => k !== bond);
       const ea = EL[a.el].en, eb = EL[b.el].en;
       let neg, pos;
       if (Math.abs(ea - eb) > 0.05) { neg = ea > eb ? a : b; pos = neg === a ? b : a; }
       else { const na = this.nbrs(a).length, nb = this.nbrs(b).length; pos = na >= nb ? a : b; neg = pos === a ? b : a; }
+      if (!chargeOk(neg.el, neg.charge - 1) || !chargeOk(pos.el, pos.charge + 1)) {
+        this.reject('Breaking this bond would give ' + (!chargeOk(neg.el, neg.charge - 1) ? NAME[neg.el] + ' a second negative charge' : NAME[pos.el] + ' a second positive charge') + ', which real atoms here can’t hold.', [neg, pos]);
+        return false;
+      }
+      bond.o -= 1;
+      if (bond.o <= 0) this.bonds = this.bonds.filter(k => k !== bond);
       neg.charge -= 1; pos.charge += 1;
       this.changed('Heterolysis: ' + neg.el + ' keeps the electron pair → −, ' + pos.el + ' loses it → +');
+      return true;
     }
     placeRing(n, cx, cy, aromatic) {
       const R = BL_PX / (2 * Math.sin(Math.PI / n));
@@ -179,7 +237,7 @@
     // while dragging atom `a`: which atom would it connect to if released now? (nearby atom, or the closer end of a nearby bond)
     findSnap(a) {
       const k = this.view.k; let best = null, bd = 26 / k;
-      this.atoms.forEach(o => { if (o === a || this.bondBetween(a, o)) return; const d = Math.hypot(o.x - a.x, o.y - a.y); if (d < bd) { bd = d; best = o; } });
+      this.atoms.forEach(o => { if (o === a || this.bondBetween(a, o) || !this.canConnect(a, o)) return; const d = Math.hypot(o.x - a.x, o.y - a.y); if (d < bd) { bd = d; best = o; } });
       if (best) return best;
       let hit = null, hd = 16 / k;
       this.bonds.forEach(b => {
@@ -189,7 +247,7 @@
         const d = Math.hypot(a.x - (b.a.x + t * dx), a.y - (b.a.y + t * dy));
         if (d < hd) { hd = d; hit = t < 0.5 ? b.a : b.b; }
       });
-      return hit && !this.bondBetween(a, hit) ? hit : null;
+      return hit && !this.bondBetween(a, hit) && this.canConnect(a, hit) ? hit : null;
     }
     /* ---------- selection / delete / quick-extend ---------- */
     selValid() {
@@ -207,7 +265,8 @@
     extendFrom(a, el, order) {
       this.push();
       const o = this.outward(a, BL_PX), nx = this.addAtom(el, o.x, o.y);
-      const keep = this.tool; this.tool = 'bond'; this.addBond(a, nx, order || this.order); this.tool = keep;
+      const keep = this.tool; this.tool = 'bond'; const bnd = this.addBond(a, nx, order || this.order); this.tool = keep;
+      if (!bnd) { this.rollback(); return; }
       this.sel = { type: 'atom', ref: nx }; this.draw();
     }
     // layout of a small acyclic SMILES fragment, root at (0,0)
@@ -232,7 +291,11 @@
       this.push();
       if (item.startsWith('el:')) {
         const el = item.slice(3);
-        if (target) { target.el = el; this.changed('Atom → ' + el); } else { this.addAtom(el, p.x, p.y); this.changed('Atom added'); }
+        if (target) {
+          const probe = { el, charge: target.charge };
+          if (!chargeOk(el, target.charge) || !this.fitsSum(probe, this.bondSum(target))) { this.undoStack.pop(); this.reject(HINT[el] + ' This atom already has ' + this.bondSum(target) + ' bond' + (this.bondSum(target) === 1 ? '' : 's') + '.', [target]); return; }
+          target.el = el; this.changed('Atom → ' + el);
+        } else { this.addAtom(el, p.x, p.y); this.changed('Atom added'); }
         return;
       }
       let G, pos;
@@ -241,6 +304,12 @@
         G = { atoms: c.a.map(el => ({ el })), bonds: c.a.slice(1).map((_, i) => ({ a: i, b: i + 1, o: c.o[i] || 1 })) };
         pos = c.a.map((_, i) => ({ x: i * BL_PX * 0.866, y: (i % 2 ? 1 : 0) * BL_PX * 0.5 }));
       } else ({ G, pos } = this.fragmentLayout(item.slice(5)));
+      // every atom in the chain must be able to hold the bonds it is given (e.g. no H or F in the middle of a chain)
+      for (let i = 0; i < G.atoms.length; i++) {
+        const sum = G.bonds.reduce((t, b) => t + (b.a === i || b.b === i ? b.o : 0), 0) + (target && i === 0 ? 1 : 0);
+        if (!this.fitsSum({ el: G.atoms[i].el, charge: 0 }, sum)) { this.undoStack.pop(); this.reject(HINT[G.atoms[i].el], target && i === 0 ? [target] : null); return; }
+      }
+      if (target && !this.fitsSum(target, this.bondSum(target) + 1)) { this.undoStack.pop(); this.reject(HINT[target.el], [target]); return; }
       let theta = 0, ox = p.x, oy = p.y;
       if (target) { const o = this.outward(target, BL_PX); theta = Math.atan2(o.y - target.y, o.x - target.x); ox = o.x; oy = o.y; }
       const ct = Math.cos(theta), st = Math.sin(theta);
@@ -286,9 +355,10 @@
       this.atoms.forEach(a => {
         if (!EL[a.el].lp || a.el === 'H') return;
         const v = EL[a.el].v, bs = this.bondSum(a);
-        if (bs > v + a.charge + 1e-6) {
-          const nc = Math.min(2, Math.round(bs - v));
-          if (nc > a.charge) { a.charge = nc; a.auto = true; notes.push(a.el + ' now has ' + (v + nc) + ' bonds → ' + (nc > 1 ? '2+' : '+') + ' (auto)'); }
+        if (a.el === 'S' && a.auto && a.charge > 0 && bs >= 4) { a.charge = 0; a.auto = false; notes.push('S with ' + bs + ' bonds is neutral (sulfoxide / sulfone type) (auto)'); return; }
+        if (a.el === 'S' ? (bs === 3 && a.charge === 0) : bs > v + a.charge + 1e-6) {
+          const nc = 1;
+          if (nc > a.charge) { a.charge = nc; a.auto = true; notes.push(a.el + ' now has ' + bs + ' bonds → + (auto)'); }
         } else if (a.auto && a.charge > 0 && bs < v + a.charge - 1e-6) {
           a.charge = Math.max(0, Math.round(bs - v)); if (a.charge <= 0) a.auto = false;
           notes.push(a.el + ' back to normal valence → charge removed (auto)');
@@ -333,7 +403,7 @@
       cv.addEventListener('dblclick', e => {
         const p = this.pt(e), a = this.atomAt(p), b = a ? null : this.bondAt(p);
         if (a) this.extendFrom(a, this.el);
-        else if (b) { this.push(); b.o = b.o % 3 + 1; this.sel = { type: 'bond', ref: b }; this.changed('Bond order → ' + b.o); }
+        else if (b) this.cycleOrder(b);
         else { this.push(); const n = this.addAtom(this.el, p.x, p.y); this.sel = { type: 'atom', ref: n }; this.changed('Atom added'); }
       });
       const KEYEL = { c: 'C', n: 'N', o: 'O', h: 'H', f: 'F', s: 'S', i: 'I', b: 'Br', l: 'Cl' };
@@ -345,7 +415,11 @@
         if (e.key === 'Escape') { if (sl) { this.sel = null; this.draw(); } return; }
         if (!sl) return;
         if (sl.type === 'atom' && KEYEL[e.key.toLowerCase()]) { e.preventDefault(); this.extendFrom(sl.ref, KEYEL[e.key.toLowerCase()]); }
-        else if (sl.type === 'bond' && /^[123]$/.test(e.key)) { this.push(); sl.ref.o = +e.key; this.changed('Bond order → ' + e.key); }
+        else if (sl.type === 'bond' && /^[123]$/.test(e.key)) {
+          const no = +e.key, bd = sl.ref;
+          if (no > bd.o && !this.okAdd(bd.a, bd.b, no - bd.o)) return;
+          this.push(); bd.o = no; this.changed('Bond order → ' + e.key);
+        }
       });
       cv.addEventListener('wheel', e => {
         e.preventDefault(); const q = this.scr(e);
@@ -397,7 +471,7 @@
           if (t) {   // dropped next to another atom / bond: connect them at a normal bond length
             const ang = Math.atan2(d.atom.y - t.y, d.atom.x - t.x);
             d.atom.x = t.x + BL_PX * Math.cos(ang); d.atom.y = t.y + BL_PX * Math.sin(ang);
-            const keep = this.tool; this.tool = 'bond'; this.addBond(d.atom, t, this.order); this.tool = keep; return;
+            const keep = this.tool; this.tool = 'bond'; const okc = this.addBond(d.atom, t, this.order); this.tool = keep; if (!okc) this.changed('Moved ' + d.atom.el); return;
           }
           this.changed('Moved ' + d.atom.el); return;
         }
@@ -415,7 +489,7 @@
           if (t === 'atom' && d.bond && !d.moved) return;
           if (d.bond && !d.moved) {
             this.push();
-            if (t === 'bond') { d.bond.o = d.bond.o % 3 + 1; this.changed('Bond order → ' + d.bond.o); }
+            if (t === 'bond') { this.undoStack.pop(); this.cycleOrder(d.bond); }
             else { const near = Math.hypot(p.x - d.bond.a.x, p.y - d.bond.a.y) <= Math.hypot(p.x - d.bond.b.x, p.y - d.bond.b.y) ? d.bond.a : d.bond.b; this.setStereo(d.bond, d.bond.st ? d.bond.a : near, this.stereoTool()); }
             return;
           }
@@ -423,19 +497,20 @@
             // drag from empty space with a bond tool: draw a brand-new bond to wherever you let go
             if (t === 'bond' && d.moved && !d.bond) {
               const a0 = this.addAtom(this.el, d.start.x, d.start.y);
-              if (endAtom) this.addBond(a0, endAtom, this.order);
-              else { const q = this.endPoint(a0, p); this.addBond(a0, this.addAtom(this.el, q.x, q.y), this.order); }
-              this.sel = null; this.draw();
+              let made;
+              if (endAtom) made = this.addBond(a0, endAtom, this.order);
+              else { const q = this.endPoint(a0, p); made = this.addBond(a0, this.addAtom(this.el, q.x, q.y), this.order); }
+              if (!made) this.rollback(); else { this.sel = null; this.draw(); }
             }
             return;
           }
-          if (endAtom && endAtom !== a) { this.addBond(a, endAtom, this.order); }
+          if (endAtom && endAtom !== a) { if (!this.addBond(a, endAtom, this.order)) this.rollback(); }
           else if (d.moved) {
             const q = this.endPoint(a, p);
             const nx = this.addAtom(this.el, q.x, q.y);
-            this.addBond(a, nx, this.order);
+            if (!this.addBond(a, nx, this.order)) this.rollback();
           } else if (!d.created) {
-            const o = this.outward(a, BL_PX); const nx = this.addAtom(this.el, o.x, o.y); this.addBond(a, nx, this.order);
+            const o = this.outward(a, BL_PX); const nx = this.addAtom(this.el, o.x, o.y); if (!this.addBond(a, nx, this.order)) this.rollback();
           } else this.changed('Atom added');
         } else if (t === 'atom') {
           if (d.moved) return;
@@ -446,9 +521,14 @@
           if (a) { this.push(); this.removeAtom(a); this.changed('Atom deleted'); }
           else if (d.bond) { this.push(); this.bonds = this.bonds.filter(k => k !== d.bond); this.changed('Bond deleted (H added to fill valence)'); }
         } else if (t === 'plus' || t === 'minus') {
-          if (a) { this.push(); a.charge = Math.max(-2, Math.min(2, a.charge + (t === 'plus' ? 1 : -1))); this.changed(a.el + ' charge → ' + (a.charge > 0 ? '+' : a.charge < 0 ? '−' : '0') + (Math.abs(a.charge) > 1 ? ' ×2' : '')); }
+          if (a) {
+            const nc = a.charge + (t === 'plus' ? 1 : -1), bs = this.bondSum(a);
+            if (!chargeOk(a.el, nc)) { this.reject(a.el === 'F' && nc > 0 ? 'Fluorine is never positively charged.' : NAME[a.el] + ' can’t carry a ' + (nc > 0 ? 'second positive' : 'second negative') + ' charge.', [a]); return; }
+            if (bs > maxBonds(a.el, nc)) { this.reject(NAME[a.el] + ' with ' + bs + ' bonds can’t be ' + (nc > 0 ? '+' : nc < 0 ? '−' : 'neutral') + ': ' + HINT[a.el], [a]); return; }
+            this.push(); a.charge = nc; a.auto = false; this.changed(a.el + ' charge → ' + (nc > 0 ? '+' : nc < 0 ? '−' : '0'));
+          }
         } else if (t === 'break') {
-          if (d.bond && !d.moved) { this.push(); this.heterolysis(d.bond); }
+          if (d.bond && !d.moved) { this.push(); if (!this.heterolysis(d.bond)) this.undoStack.pop(); }
         } else if (t === 'ring') {
           if (!d.moved) { this.push(); this.placeRing(this.ring === 7 ? 6 : this.ring, p.x, p.y, this.ring === 7); this.changed('Ring added'); }
         } else if (t === 'move') { this.changed(); }
@@ -540,6 +620,7 @@
         c.save(); c.strokeStyle = T.skPrev; c.lineWidth = 2.5; c.setLineDash([6, 4]); c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(t.x, t.y); c.stroke(); c.setLineDash([]);
         c.shadowColor = T.skPrev; c.shadowBlur = 14; c.lineWidth = 3; c.beginPath(); c.arc(t.x, t.y, 19, 0, Math.PI * 2); c.stroke(); c.restore();
       }
+      if (this.flash) this.flash.forEach(a => { c.save(); c.beginPath(); c.arc(a.x, a.y, 19, 0, Math.PI * 2); c.strokeStyle = '#ff4d5e'; c.lineWidth = 3; c.shadowColor = '#ff4d5e'; c.shadowBlur = 16; c.stroke(); c.restore(); });
       if (sel && sel.type === 'atom') {
         c.beginPath(); c.arc(sel.ref.x, sel.ref.y, 17, 0, Math.PI * 2); c.strokeStyle = T.skPrev; c.lineWidth = 2.5; c.shadowColor = T.skPrev; c.shadowBlur = 12; c.stroke(); c.shadowBlur = 0;
       }

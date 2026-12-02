@@ -30,7 +30,12 @@
     erase: 'Click an atom or bond to delete it.',
   };
   const toolsEl = $('tools'), elsEl = $('els');
-  const sk = new Sketch($('skCv'), { onChange: () => { renderLedger(); sched3D(); }, onLive: () => sched3D() });
+  let toastT = null;
+  function showToast(msg) {
+    const t = $('skToast'); t.textContent = '⚠ ' + msg; t.hidden = false; t.classList.remove('show'); void t.offsetWidth; t.classList.add('show');
+    clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 3800);
+  }
+  const sk = new Sketch($('skCv'), { onChange: () => { renderLedger(); sched3D(); }, onLive: () => sched3D(), onReject: showToast });
   window.sk = sk;
   TOOLS.forEach(t => {
     const b = document.createElement('button'); if (t.html) b.innerHTML = t.html; else b.textContent = t.label; b.title = t.title; b.dataset.id = t.id;
